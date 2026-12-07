@@ -1,0 +1,85 @@
+name: RTC Relay Server
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 */6 * * *' 
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  run-server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 335 # 5h 35m, evita el corte de las 6h
+
+    steps:
+      - name: Clonar repo privado
+        uses: actions/checkout@v4
+        with:
+          repository: orionwolf100/rtcRelayServer
+          token: ${{ secrets.GHG }}
+          path: app
+
+      - name: Configurar Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache-dependency-path: app/go.sum
+
+      - name: Compilar
+        run: |
+          cd app
+          go build -o rtcvpn-server .
+          chmod +x rtcvpn-server
+
+      - name: Ejecutar Servidor
+        env:
+          PHONES: ${{ secrets.PHONES_LIST }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_USER_ID: ${{ secrets.TG_USER_ID }} # <-- Ahora es tu ID personal
+          GH_TOKEN: ${{ secrets.GHG }} 
+          DURATION: 330
+        run: |
+          cd app
+          ./rtcvpn-server --phones "$PHONES" --port 8080 > server.log 2>&1 &
+          SERVER_PID=$!
+          
+          sleep 10
+          kill -0 $SERVER_PID 2>/dev/null || { echo "Error: no arrancó"; exit 1; }
+
+          # Aviso a tu Telegram personal
+          if [ -n "$TG_BOT_TOKEN" ] && [ -n "$TG_USER_ID" ]; then
+            curl -s -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
+              -H "Content-Type: application/json" \
+              -d "{\"chat_id\": \"${TG_USER_ID}\", \"text\": \"🟢 Servidor RTC iniciado. Relevo programado en 5h 30m.\"}" || true
+          fi
+
+          TOTAL=$((DURATION * 60))
+          ELAPSED=0
+          while [ $ELAPSED -lt $TOTAL ]; do
+            sleep 300
+            ELAPSED=$((ELAPSED + 300))
+            
+            kill -0 $SERVER_PID 2>/dev/null || exit 1
+            
+            HOUR=$(date -u +%H)
+            if [ $((10#$HOUR)) -ge 3 ] && [ $((10#$HOUR)) -lt 10 ]; then
+              kill $SERVER_PID 2>/dev/null || true
+              exit 0
+            fi
+          done
+
+          # Lanzar relevo (usando el GHG)
+          gh workflow run relay.yml --repo "${{ github.repository }}" || true
+          
+          kill $SERVER_PID 2>/dev/null || true
+
+      - name: Guardar Logs (solo tú los ves)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-log
+          path: app/server.log
+          retention-days: 1
