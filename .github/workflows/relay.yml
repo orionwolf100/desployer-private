@@ -58,6 +58,16 @@ jobs:
             echo "✔ .env encontrado en el repo privado"
           fi
 
+      - name: '🙈 Ocultar valores del .env'
+        shell: bash
+        run: |
+          [ -f proyecto/.env ] || exit 0
+          while IFS='=' read -r k v || [ -n "$k" ]; do
+            [[ "$k" =~ ^[[:space:]]*# || -z "$v" ]] && continue
+            v="${v%$'\r'}"; v="${v%\"}"; v="${v#\"}"; v="${v%\'}"; v="${v#\'}"
+            if [ ${#v} -ge 4 ]; then echo "::add-mask::$v"; fi
+          done < proyecto/.env
+
       # ---- 2. Runtimes ----
       - name: '🟩 Setup Node'
         uses: actions/setup-node@v4
@@ -83,18 +93,7 @@ jobs:
         working-directory: proyecto
         env:
           RUN_MINUTES: ${{ github.event.inputs.duracion_minutos || '170' }}
+        shell: bash
         run: |
-          python3 server.py
-
-      # ---- 5. Guardar los logs de la sesión ----
-      # OJO: en un repo público otros pueden descargar este artefacto.
-      # Borra este paso si los logs contienen datos privados.
-      - name: '🧾 Subir logs como artefacto'
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: logs-bot-${{ github.run_id }}
-          path: proyecto/logs/
-          retention-days: 7
-          if-no-files-found: ignore
+          python3 -u server.py 2>&1 | sed -u -E 's#bot[0-9]+:[A-Za-z0-9_-]+#bot***#g'
           
