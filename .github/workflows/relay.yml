@@ -20,7 +20,7 @@ on:
         type: choice
         options:
           - MC_AFKBOT
-          - otro-proyecto
+          - rtcRelayServer
       duracion_minutos:
         description: '⏱️ Cuántos minutos aguanta el runner (0 = hasta el límite del job)'
         required: false
