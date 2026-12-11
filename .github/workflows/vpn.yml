@@ -1,0 +1,132 @@
+# ===============================================================
+#  WORKFLOW DEFINITIVO: RTCVPN SERVER (GO) + TELEGRAM
+#  - Cron programado (3 veces al día)
+#  - Relanzamiento automático si el servidor cae
+#  - Ocultamiento estricto de logs y secretos
+# ===============================================================
+
+name: '🛰️ RTCVPN Server (Go) - Auto-Restart & Stealth'
+
+on:
+  workflow_dispatch:
+    inputs:
+      duracion_minutos:
+        description: '⏱️ Cuántos minutos aguanta el runner (0 = hasta el límite del job)'
+        required: false
+        default: '170'
+        type: string
+      conectar_auto:
+        description: '🚀 ¿Conectar automáticamente al arrancar? (si/no)'
+        required: false
+        default: 'no'
+        type: choice
+        options:
+          - 'no'
+          - 'si'
+
+  schedule:
+    - cron: '0 8 * * *'     # diario a las 08:00 UTC
+    - cron: '0 16 * * *'    # diario a las 16:00 UTC
+    - cron: '0 0 * * *'     # diario a las 00:00 UTC
+
+concurrency:
+  group: rtc-vpn-${{ github.event.inputs.conectar_auto || 'default' }}
+  cancel-in-progress: true
+
+jobs:
+  servidor:
+    name: 'Ejecutar Servidor Go'
+    runs-on: ubuntu-latest
+    timeout-minutes: 185
+    steps:
+      # ---- 1. Descargar el código del repo PRIVADO ----
+      - name: '📥 Checkout del repo privado'
+        uses: actions/checkout@v4
+        with:
+          # ⚠️ CAMBIA ESTO por el nombre exacto de tu repositorio Go
+          repository: orionwolf100/TU_REPO_GO_AQUI 
+          token: ${{ secrets.GHG }}
+          path: 'proyecto'
+
+      - name: '🔎 Verificar estructura del proyecto Go'
+        run: |
+          echo "Verificando archivos..."
+          if [ ! -f "proyecto/go.mod" ]; then
+            echo "::error::No se encontró go.mod. ¿Es realmente un proyecto Go?"
+            exit 1
+          fi
+          if [ -f "proyecto/main.go" ]; then
+            echo "✔ main.go encontrado."
+          else
+            echo "⚠️ No hay main.go, pero existe go.mod. Intentando compilar paquete."
+          fi
+
+      # ---- 2. Ocultar valores del .env (si existe en el repo) ----
+      - name: '🙈 Ocultar valores del .env'
+        shell: bash
+        run: |
+          [ -f proyecto/.env ] || exit 0
+          while IFS='=' read -r k v || [ -n "$k" ]; do
+            [[ "$k" =~ ^[[:space:]]*# || -z "$v" ]] && continue
+            v="${v%$'\r'}"; v="${v%\"}"; v="${v#\"}"; v="${v%\'}"; v="${v#\'}"
+            if [ ${#v} -ge 4 ]; then echo "::add-mask::$v"; fi
+          done < proyecto/.env
+
+      # ---- 3. Setup Go ----
+      - name: '🐹 Setup Go'
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22' # Ajusta si tu go.mod pide otra versión
+
+      # ---- 4. Dependencias y Compilación ----
+      - name: '📦 Descargar dependencias y Compilar'
+        working-directory: proyecto
+        run: |
+          go mod download
+          go mod verify
+          go build -v -o rtcserver .
+
+      # ---- 5. A correr (Relanzamiento + Ocultamiento de Logs) ----
+      - name: '🚀 Ejecutar el Servidor (con Auto-Restart)'
+        working-directory: proyecto
+        env:
+          RUN_MINUTES: ${{ github.event.inputs.duracion_minutos || '170' }}
+          AUTO_CONNECT: ${{ github.event.inputs.conectar_auto == 'si' && 'true' || '' }}
+          
+          # Secretos inyectados como variables de entorno
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_USER_ID: ${{ secrets.TG_USER_ID }}
+          PHONES_LIST: ${{ secrets.PHONES_LIST }}
+          GHG: ${{ secrets.GHG }}
+        shell: bash
+        run: |
+          # 1. Ocultar los secretos de GitHub explícitamente
+          echo "::add-mask::$TG_BOT_TOKEN"
+          echo "::add-mask::$TG_USER_ID"
+          echo "::add-mask::$PHONES_LIST"
+          echo "::add-mask::$GHG"
+
+          # 2. Calcular tiempo de finalización
+          END_TIME=$((SECONDS + (${RUN_MINUTES:-170} * 60)))
+          echo "⏱️ Tiempo límite configurado: ${RUN_MINUTES} minutos."
+
+          # 3. Bucle de ejecución y relanzamiento
+          while [ $SECONDS -lt $END_TIME ]; do
+            echo "▶️ Iniciando servidor Go... ($(date))"
+            
+            # Ejecutamos el servidor y filtramos la salida en tiempo real.
+            # - sed busca el patrón de token de Telegram (bot12345:ABC...) y lo cambia por [TG_TOKEN_OCULTO]
+            # - sed busca IDs numéricos largos y los cambia por [ID_OCULTO]
+            # - sed busca teléfonos (ej. +123456789) y los cambia por [TEL_OCULTO]
+            ./rtcserver 2>&1 | sed -u -E \
+              -e 's#(bot)[0-9]+:[A-Za-z0-9_-]+#\1[TG_TOKEN_OCULTO]#g' \
+              -e 's#(chat_id=)[0-9-]+#\1[ID_OCULTO]#g' \
+              -e 's#(\+?[0-9]{7,15})#[TEL_OCULTO]#g' \
+              -e 's#(Bearer )[A-Za-z0-9._-]+#\1[TOKEN_OCULTO]#g'
+            
+            # Si el servidor muere (o se cierra), avisamos y esperamos 5 segundos
+            echo "⚠️ El servidor se detuvo. Reiniciando en 5 segundos..."
+            sleep 5
+          done
+          
+          echo "⏰ Tiempo agotado. Cerrando el runner."
