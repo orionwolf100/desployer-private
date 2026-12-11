@@ -2,7 +2,7 @@
 #  WORKFLOW DEFINITIVO: RTCVPN SERVER (GO) + TELEGRAM
 #  - Cron programado (3 veces al día)
 #  - Relanzamiento automático si el servidor cae
-#  - Ocultamiento estricto de logs y secretos
+#  - Ocultamiento estricto de logs y secretos (con lista específica)
 # ===============================================================
 
 name: '🛰️ RTCVPN Server (Go) - Auto-Restart & Stealth'
@@ -44,7 +44,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           # ⚠️ CAMBIA ESTO por el nombre exacto de tu repositorio Go
-          repository: orionwolf100/rtcRelayServer
+          repository: orionwolf100/TU_REPO_GO_AQUI 
           token: ${{ secrets.GHG }}
           path: 'proyecto'
 
@@ -93,18 +93,24 @@ jobs:
           RUN_MINUTES: ${{ github.event.inputs.duracion_minutos || '170' }}
           AUTO_CONNECT: ${{ github.event.inputs.conectar_auto == 'si' && 'true' || '' }}
           
-          # Secretos inyectados como variables de entorno
+          # 🔴 AQUÍ INYECTAMOS LA LISTA ESPECÍFICA QUE ME DISTE
+          PHONES_LIST: '5353975506,5353894567,5353535371,5353420105'
+          
+          # Otros secretos inyectados como variables de entorno
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_USER_ID: ${{ secrets.TG_USER_ID }}
-          PHONES_LIST: ${{ secrets.PHONES_LIST }}
           GHG: ${{ secrets.GHG }}
         shell: bash
         run: |
           # 1. Ocultar los secretos de GitHub explícitamente
           echo "::add-mask::$TG_BOT_TOKEN"
           echo "::add-mask::$TG_USER_ID"
-          echo "::add-mask::$PHONES_LIST"
           echo "::add-mask::$GHG"
+          # Ocultar los números de la lista para que no salgan en texto plano
+          echo "::add-mask::5353975506"
+          echo "::add-mask::5353894567"
+          echo "::add-mask::5353535371"
+          echo "::add-mask::5353420105"
 
           # 2. Calcular tiempo de finalización
           END_TIME=$((SECONDS + (${RUN_MINUTES:-170} * 60)))
@@ -115,13 +121,11 @@ jobs:
             echo "▶️ Iniciando servidor Go... ($(date))"
             
             # Ejecutamos el servidor y filtramos la salida en tiempo real.
-            # - sed busca el patrón de token de Telegram (bot12345:ABC...) y lo cambia por [TG_TOKEN_OCULTO]
-            # - sed busca IDs numéricos largos y los cambia por [ID_OCULTO]
-            # - sed busca teléfonos (ej. +123456789) y los cambia por [TEL_OCULTO]
             ./rtcserver 2>&1 | sed -u -E \
               -e 's#(bot)[0-9]+:[A-Za-z0-9_-]+#\1[TG_TOKEN_OCULTO]#g' \
               -e 's#(chat_id=)[0-9-]+#\1[ID_OCULTO]#g' \
-              -e 's#(\+?[0-9]{7,15})#[TEL_OCULTO]#g' \
+              -e 's#(5353975506|5353894567|5353535371|5353420105)#[TEL_ESPECIFICO_OCULTO]#g' \
+              -e 's#(\+?[0-9]{7,15})#[TEL_GENERICO_OCULTO]#g' \
               -e 's#(Bearer )[A-Za-z0-9._-]+#\1[TOKEN_OCULTO]#g'
             
             # Si el servidor muere (o se cierra), avisamos y esperamos 5 segundos
