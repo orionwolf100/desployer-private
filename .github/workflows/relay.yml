@@ -1,5 +1,5 @@
 # ===============================================================
-#  REPO PÚBLICO — iniciar mcafktelegram (o el proyecto que elijas) 
+#  REPO PÚBLICO — iniciar MC_AFKBOT (o el proyecto que elijas)
 # ===============================================================
 
 name: '🤖 Arrancar Bot MC (privado)'
@@ -16,7 +16,7 @@ on:
           - MC_AFKBOT
           - otro-proyecto
       duracion_minutos:
-        description: '⏱️ Cuántos minutos debe farmear (0 = sin límite)'
+        description: '⏱️ Cuántos minutos debe farmear (0 = hasta el límite del job)'
         required: false
         default: '170'
         type: string
@@ -27,27 +27,26 @@ on:
     - cron: '0 0 * * *'     # diario a las 00:00 UTC
 
 concurrency:
-  group: mc-bot-${{ github.event.inputs.proyecto || 'mcafktelegram' }}
+  group: mc-bot-${{ github.event.inputs.proyecto || 'MC_AFKBOT' }}
   cancel-in-progress: true
 
 jobs:
   bot:
     name: 'Ejecutar Bot'
     runs-on: ubuntu-latest
-    timeout-minutes: 175
+    timeout-minutes: 185
     steps:
       # ---- 1. Descargar el código del repo PRIVADO con el PAT ----
       - name: '📥 Checkout del repo privado'
         uses: actions/checkout@v4
         with:
-          # ⚠️ CAMBIA 'orionwolf100' POR TU USUARIO REAL DE GITHUB
-          repository: 'orionwolf100/${{ github.event.inputs.proyecto || 'mcafktelegram' }}'
+          repository: orionwolf100/${{ github.event.inputs.proyecto || 'MC_AFKBOT' }}
           token: ${{ secrets.GHG }}
           path: 'proyecto'
 
       - name: '🔎 Verificar proyecto elegido'
         run: |
-          PROYECTO="${{ github.event.inputs.proyecto || 'mcafktelegram' }}"
+          PROYECTO="${{ github.event.inputs.proyecto || 'MC_AFKBOT' }}"
           echo "Proyecto: $PROYECTO"
           if [ ! -f "proyecto/server.py" ]; then
             echo "::error::El proyecto '$PROYECTO' no parece compatible (falta server.py)"
@@ -63,7 +62,7 @@ jobs:
       - name: '🟩 Setup Node'
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: '🐍 Setup Python'
         uses: actions/setup-python@v5
@@ -88,6 +87,8 @@ jobs:
           python3 server.py
 
       # ---- 5. Guardar los logs de la sesión ----
+      # OJO: en un repo público otros pueden descargar este artefacto.
+      # Borra este paso si los logs contienen datos privados.
       - name: '🧾 Subir logs como artefacto'
         if: always()
         uses: actions/upload-artifact@v4
@@ -96,3 +97,4 @@ jobs:
           path: proyecto/logs/
           retention-days: 7
           if-no-files-found: ignore
+          
