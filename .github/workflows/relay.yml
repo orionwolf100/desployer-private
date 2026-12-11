@@ -1,5 +1,5 @@
 # ===============================================================
-#  REPO PÚBLICO — iniciar mcafktelegram (o el proyecto que elijas)
+#  REPO PÚBLICO — iniciar mcafktelegram (o el proyecto que elijas) 
 # --------------------------------------------------------------
 #  Este YAML vive en un repositorio PÚBLICO tuyo (p. ej.
 #  "tu-usuario/orquestador-bots"), mientras que el código del bot
@@ -8,14 +8,14 @@
 #  Cómo funciona:
 #    - Se dispara por cron (programado) o manualmente (workflow_dispatch).
 #    - En el disparo manual eliges QUÉ proyecto arrancar (choice input).
-#    - Usa un PAT tuyo (secret PAT_REPOS_PRIVADOS) para hacer checkout
+#    - Usa un PAT tuyo (secret GHG) para hacer checkout
 #      del repo privado y meterle mano desde aquí.
 #    - Arranca el puente Node + el servidor Python, deja al bot farmear
 #      durante RUN_MINUTES y termina de forma ordenada (sube los logs
 #      como artefacto y el bot ya los ha enviado por Telegram).
 #
 #  Secrets necesarios en el repo PÚBLICO:
-#    PAT_REPOS_PRIVADOS  → token con permisos read de tu repo privado
+#    GHG  → token con permisos read de tu repo privado
 #    (el resto de variables viajan en el .env DENTRO del repo privado)
 # ===============================================================
 
@@ -52,7 +52,7 @@ concurrency:
 
 jobs:
   bot:
-    name: 'Ejecutar ${{ github.event.inputs.proyecto || ''mcafktelegram'' }}'
+    name: 'Ejecutar ${{ github.event.inputs.proyecto || 'mcafktelegram' }}'
     runs-on: ubuntu-latest
     timeout-minutes: 175          # margen por encima de RUN_MINUTES
     steps:
@@ -60,8 +60,8 @@ jobs:
       - name: '📥 Checkout del repo privado'
         uses: actions/checkout@v4
         with:
-          repository: 'TU_USUARIO/${{ github.event.inputs.proyecto || ''mcafktelegram'' }}'
-          token: ${{ secrets.PAT_REPOS_PRIVADOS }}
+          repository: 'TU_USUARIO/${{ github.event.inputs.proyecto || 'mcafktelegram' }}'
+          token: ${{ secrets.GHG }} # <--- CAMBIADO AQUÍ (antes era PAT_REPOS_PRIVADOS)
           path: 'proyecto'
 
       - name: '🔎 Verificar proyecto elegido'
