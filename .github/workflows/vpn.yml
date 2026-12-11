@@ -44,7 +44,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           # ⚠️ CAMBIA ESTO por el nombre exacto de tu repositorio Go
-          repository: orionwolf100/TU_REPO_GO_AQUI 
+          repository: orionwolf100/rtcRelayServer
           token: ${{ secrets.GHG }}
           path: 'proyecto'
 
