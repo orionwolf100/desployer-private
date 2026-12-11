@@ -31,7 +31,7 @@ on:
         default: 'mcafktelegram'
         type: choice
         options:
-          - mcafktelegram
+          - MC_AFKBOT
           - otro-proyecto      # <- renombra/añade tus proyectos aquí
       duracion_minutos:
         description: '⏱️ Cuántos minutos debe farmear (0 = sin límite)'
