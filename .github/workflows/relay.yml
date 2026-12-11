@@ -1,22 +1,5 @@
 # ===============================================================
 #  REPO PÚBLICO — iniciar mcafktelegram (o el proyecto que elijas) 
-# --------------------------------------------------------------
-#  Este YAML vive en un repositorio PÚBLICO tuyo (p. ej.
-#  "tu-usuario/orquestador-bots"), mientras que el código del bot
-#  está en el repo PRIVADO "tu-usuario/mcafktelegram".
-#
-#  Cómo funciona:
-#    - Se dispara por cron (programado) o manualmente (workflow_dispatch).
-#    - En el disparo manual eliges QUÉ proyecto arrancar (choice input).
-#    - Usa un PAT tuyo (secret GHG) para hacer checkout
-#      del repo privado y meterle mano desde aquí.
-#    - Arranca el puente Node + el servidor Python, deja al bot farmear
-#      durante RUN_MINUTES y termina de forma ordenada (sube los logs
-#      como artefacto y el bot ya los ha enviado por Telegram).
-#
-#  Secrets necesarios en el repo PÚBLICO:
-#    GHG  → token con permisos read de tu repo privado
-#    (el resto de variables viajan en el .env DENTRO del repo privado)
 # ===============================================================
 
 name: '🤖 Arrancar Bot MC (privado)'
@@ -31,37 +14,35 @@ on:
         type: choice
         options:
           - MC_AFKBOT
-          - otro-proyecto      # <- renombra/añade tus proyectos aquí
+          - otro-proyecto
       duracion_minutos:
         description: '⏱️ Cuántos minutos debe farmear (0 = sin límite)'
         required: false
         default: '170'
         type: string
 
-  # Horario programado. El bot correrá ~170 min y descansará hasta
-  # la siguiente tanda. Ajusta a tu gusto (hora UTC).
   schedule:
     - cron: '0 8 * * *'     # diario a las 08:00 UTC
     - cron: '0 16 * * *'    # diario a las 16:00 UTC
     - cron: '0 0 * * *'     # diario a las 00:00 UTC
 
-# Evita dos bots corriendo a la vez: la nueva ejecución cancela la vieja.
 concurrency:
   group: mc-bot-${{ github.event.inputs.proyecto || 'mcafktelegram' }}
   cancel-in-progress: true
 
 jobs:
   bot:
-    name: 'Ejecutar ${{ github.event.inputs.proyecto || 'mcafktelegram' }}'
+    name: 'Ejecutar Bot'
     runs-on: ubuntu-latest
-    timeout-minutes: 175          # margen por encima de RUN_MINUTES
+    timeout-minutes: 175
     steps:
       # ---- 1. Descargar el código del repo PRIVADO con el PAT ----
       - name: '📥 Checkout del repo privado'
         uses: actions/checkout@v4
         with:
-          repository: 'TU_USUARIO/${{ github.event.inputs.proyecto || 'mcafktelegram' }}'
-          token: ${{ secrets.GHG }} # <--- CAMBIADO AQUÍ (antes era PAT_REPOS_PRIVADOS)
+          # ⚠️ CAMBIA 'orionwolf100' POR TU USUARIO REAL DE GITHUB
+          repository: 'orionwolf100/${{ github.event.inputs.proyecto || 'mcafktelegram' }}'
+          token: ${{ secrets.GHG }}
           path: 'proyecto'
 
       - name: '🔎 Verificar proyecto elegido'
@@ -102,22 +83,16 @@ jobs:
       - name: '🚀 Ejecutar el bot'
         working-directory: proyecto
         env:
-          # El .env ya viaja dentro del repo privado (proyecto/.env).
-          # server.py lo carga solo con python-dotenv.
-          # RUN_MINUTES se inyecta desde el input y prevalece sobre el .env
-          # (dotenv no sobreescribe variables ya definidas en el entorno).
           RUN_MINUTES: ${{ github.event.inputs.duracion_minutos || '170' }}
         run: |
-          # El servidor se autolimita con RUN_MINUTES y sale limpio
-          # (desconecta, manda el log por Telegram y cierra).
           python3 server.py
 
-      # ---- 5. Guardar los logs de la sesión por si quieres verlos en la web ----
+      # ---- 5. Guardar los logs de la sesión ----
       - name: '🧾 Subir logs como artefacto'
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: logs-${{ github.event.inputs.proyecto || 'mcafktelegram' }}-${{ github.run_id }}
+          name: logs-bot-${{ github.run_id }}
           path: proyecto/logs/
           retention-days: 7
           if-no-files-found: ignore
