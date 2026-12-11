@@ -1,5 +1,11 @@
 # ===============================================================
 #  REPO PÚBLICO — iniciar MC_AFKBOT (o el proyecto que elijas)
+#
+#  v2: el bot ya NO se conecta solo — espera tu /connect desde
+#  Telegram. Si quieres que entre solo en esta tanda, elige
+#  "si" en el input "conectar_auto" (equivale a AUTO_CONNECT=true).
+#  Para que las tandas programadas (cron) conecten solas, cambia
+#  el AUTO_CONNECT: '' de abajo a 'true'.
 # ===============================================================
 
 name: '🤖 Arrancar Bot MC (privado)'
@@ -16,10 +22,18 @@ on:
           - MC_AFKBOT
           - otro-proyecto
       duracion_minutos:
-        description: '⏱️ Cuántos minutos debe farmear (0 = hasta el límite del job)'
+        description: '⏱️ Cuántos minutos aguanta el runner (0 = hasta el límite del job)'
         required: false
         default: '170'
         type: string
+      conectar_auto:
+        description: '🚀 ¿Entrar al server solo al arrancar? (si/no; si=no espera tu /connect)'
+        required: false
+        default: 'no'
+        type: choice
+        options:
+          - 'no'
+          - 'si'
 
   schedule:
     - cron: '0 8 * * *'     # diario a las 08:00 UTC
@@ -89,11 +103,13 @@ jobs:
         run: pip install -r requirements.txt
 
       # ---- 4. A correr ----
+      #  AUTO_CONNECT: '' = el bot espera tu /connect (v2);
+      #  'true' en las tandas cron si quieres que entre solo.
       - name: '🚀 Ejecutar el bot'
         working-directory: proyecto
         env:
           RUN_MINUTES: ${{ github.event.inputs.duracion_minutos || '170' }}
+          AUTO_CONNECT: ${{ github.event.inputs.conectar_auto == 'si' && 'true' || '' }}
         shell: bash
         run: |
           python3 -u server.py 2>&1 | sed -u -E 's#bot[0-9]+:[A-Za-z0-9_-]+#bot***#g'
-          
