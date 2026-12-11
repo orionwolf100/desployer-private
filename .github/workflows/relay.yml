@@ -1,115 +1,145 @@
-# ===============================================================
-#  REPO PÚBLICO — iniciar MC_AFKBOT (o el proyecto que elijas)
-#
-#  v2: el bot ya NO se conecta solo — espera tu /connect desde
-#  Telegram. Si quieres que entre solo en esta tanda, elige
-#  "si" en el input "conectar_auto" (equivale a AUTO_CONNECT=true).
-#  Para que las tandas programadas (cron) conecten solas, cambia
-#  el AUTO_CONNECT: '' de abajo a 'true'.
-# ===============================================================
+# MC_AFKBOT 24/7 — repo público orquestador.
+# Cada run dura 4 h; 6 min antes de acabar lanza OTRO run de este mismo workflow.
+# El nuevo prepara todo mientras el viejo sigue vivo y entra en cuanto el viejo sale
+# (hueco de segundos). El cron es solo un seguro: si no hay ningún run activo, arranca uno.
+# Para parar el bot del todo: cancela los runs activos (Actions → Cancel workflow).
 
-name: '🤖 Arrancar Bot MC (privado)'
+name: '🤖 MC_AFKBOT 24/7'
 
 on:
   workflow_dispatch:
-    inputs:
-      proyecto:
-        description: '📁 Proyecto a arrancar'
-        required: true
-        default: 'MC_AFKBOT'
-        type: choice
-        options:
-          - MC_AFKBOT
-          - rtcRelayServer
-      duracion_minutos:
-        description: '⏱️ Cuántos minutos aguanta el runner (0 = hasta el límite del job)'
-        required: false
-        default: '170'
-        type: string
-      conectar_auto:
-        description: '🚀 ¿Entrar al server solo al arrancar? (si/no; si=no espera tu /connect)'
-        required: false
-        default: 'no'
-        type: choice
-        options:
-          - 'no'
-          - 'si'
-
   schedule:
-    - cron: '0 8 * * *'     # diario a las 08:00 UTC
-    - cron: '0 16 * * *'    # diario a las 16:00 UTC
-    - cron: '0 0 * * *'     # diario a las 00:00 UTC
+    - cron: '23 */2 * * *'
 
-concurrency:
-  group: mc-bot-${{ github.event.inputs.proyecto || 'MC_AFKBOT' }}
-  cancel-in-progress: true
+permissions:
+  contents: read
+  actions: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  REF: ${{ github.ref_name }}
+  RUN_MINUTES: 240      # 4 horas de bot por run
+  RELEVO_ANTES: 6       # minutos antes del final en que se lanza el siguiente run
 
 jobs:
-  bot:
-    name: 'Ejecutar Bot'
+  guard:
+    name: 'Comprobar si ya hay un run activo'
     runs-on: ubuntu-latest
-    timeout-minutes: 185
+    timeout-minutes: 5
+    outputs:
+      lanzar: ${{ steps.g.outputs.lanzar }}
     steps:
-      # ---- 1. Descargar el código del repo PRIVADO con el PAT ----
-      - name: '📥 Checkout del repo privado'
+      - id: g
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != "schedule" ]; then
+            echo "lanzar=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          WF=$(basename "${GITHUB_WORKFLOW_REF%%@*}")
+          OTROS=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$WF/runs?per_page=30" \
+            --jq '[.workflow_runs[] | select(.id != '"$GITHUB_RUN_ID"' and .status != "completed")] | length')
+          if [ "$OTROS" = "0" ]; then
+            echo "Cadena caída: arranco un run nuevo"
+            echo "lanzar=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Ya hay $OTROS run(s) activos: no hago nada"
+            echo "lanzar=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  bot:
+    name: 'Ejecutar bot'
+    needs: guard
+    if: needs.guard.outputs.lanzar == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 270
+    steps:
+      - name: '🔧 Preparar relevo'
+        shell: bash
+        run: |
+          echo "WF=$(basename "${GITHUB_WORKFLOW_REF%%@*}")" >> "$GITHUB_ENV"
+          cat > "$RUNNER_TEMP/relevar.sh" <<'EOF'
+          #!/usr/bin/env bash
+          # Lanza otro run de este workflow (una sola vez por run).
+          [ -e "$RUNNER_TEMP/relevo" ] && exit 0
+          for _ in 1 2 3 4 5; do
+            if gh workflow run "$WF" --ref "$REF"; then
+              touch "$RUNNER_TEMP/relevo"
+              echo "🔁 Relevo lanzado"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::warning::No pude lanzar el relevo (el cron lo recuperará)"
+          exit 1
+          EOF
+          chmod +x "$RUNNER_TEMP/relevar.sh"
+
+      - name: '📥 Checkout de MC_AFKBOT'
         uses: actions/checkout@v4
         with:
-          repository: orionwolf100/${{ github.event.inputs.proyecto || 'MC_AFKBOT' }}
+          repository: orionwolf100/MC_AFKBOT
           token: ${{ secrets.GHG }}
-          path: 'proyecto'
+          path: proyecto
 
-      - name: '🔎 Verificar proyecto elegido'
-        run: |
-          PROYECTO="${{ github.event.inputs.proyecto || 'MC_AFKBOT' }}"
-          echo "Proyecto: $PROYECTO"
-          if [ ! -f "proyecto/server.py" ]; then
-            echo "::error::El proyecto '$PROYECTO' no parece compatible (falta server.py)"
-            exit 1
-          fi
-          if [ ! -f "proyecto/.env" ]; then
-            echo "::warning::No se encontró proyecto/.env — el bot arrancará sin credenciales del .env"
-          else
-            echo "✔ .env encontrado en el repo privado"
-          fi
-
-      - name: '🙈 Ocultar valores del .env'
+      - name: '🙈 Ocultar valores del .env en los logs'
         shell: bash
         run: |
           [ -f proyecto/.env ] || exit 0
           while IFS='=' read -r k v || [ -n "$k" ]; do
             [[ "$k" =~ ^[[:space:]]*# || -z "$v" ]] && continue
             v="${v%$'\r'}"; v="${v%\"}"; v="${v#\"}"; v="${v%\'}"; v="${v#\'}"
-            if [ ${#v} -ge 4 ]; then echo "::add-mask::$v"; fi
+            [ ${#v} -ge 4 ] && echo "::add-mask::$v"
           done < proyecto/.env
 
-      # ---- 2. Runtimes ----
-      - name: '🟩 Setup Node'
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: proyecto/bot-bridge/package-lock.json
 
-      - name: '🐍 Setup Python'
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: proyecto/requirements.txt
 
-      # ---- 3. Dependencias ----
-      - name: '📦 Instalar dependencias Node'
-        working-directory: proyecto/bot-bridge
-        run: npm install --no-audit --no-fund
+      - name: '📦 Dependencias'
+        shell: bash
+        run: |
+          (cd proyecto/bot-bridge && npm install --no-audit --no-fund)
+          (cd proyecto && pip install -r requirements.txt)
 
-      - name: '📦 Instalar dependencias Python'
-        working-directory: proyecto
-        run: pip install -r requirements.txt
+      # El run anterior sigue conectado: esperamos a que salga para no chocar
+      # con el mismo usuario (máx. 12 min; si no hay run anterior, pasa al instante).
+      - name: '⏳ Esperar el relevo'
+        shell: bash
+        run: |
+          for _ in $(seq 144); do
+            VIVOS=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$WF/runs?status=in_progress&per_page=30" \
+              --jq "[.workflow_runs[] | select(.run_number < $GITHUB_RUN_NUMBER)] | length")
+            [ "$VIVOS" = "0" ] && break
+            echo "Esperando a que termine el run anterior…"
+            sleep 5
+          done
 
-      # ---- 4. A correr ----
-      #  AUTO_CONNECT: '' = el bot espera tu /connect (v2);
-      #  'true' en las tandas cron si quieres que entre solo.
       - name: '🚀 Ejecutar el bot'
         working-directory: proyecto
         env:
-          RUN_MINUTES: ${{ github.event.inputs.duracion_minutos || '170' }}
-          AUTO_CONNECT: ${{ github.event.inputs.conectar_auto == 'si' && 'true' || '' }}
+          AUTO_CONNECT: 'true'
         shell: bash
         run: |
+          date +%s > "$RUNNER_TEMP/inicio"
+          ( sleep $(( (RUN_MINUTES - RELEVO_ANTES) * 60 )) && "$RUNNER_TEMP/relevar.sh" ) &
           python3 -u server.py 2>&1 | sed -u -E 's#bot[0-9]+:[A-Za-z0-9_-]+#bot***#g'
+
+      # Seguro: si el bot acabó por otra razón (y no se canceló a mano), relevamos igual.
+      # Si cayó antes de 10 min no se relanza (evita bucles); el cron lo recupera.
+      - name: '🔁 Relevo de seguridad'
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          [ -e "$RUNNER_TEMP/relevo" ] && exit 0
+          if [ ! -f "$RUNNER_TEMP/inicio" ] || [ $(( $(date +%s) - $(cat "$RUNNER_TEMP/inicio") )) -lt 600 ]; then
+            echo "::error::El bot cayó demasiado pronto: no relevo"; exit 1
+          fi
+          "$RUNNER_TEMP/relevar.sh"
