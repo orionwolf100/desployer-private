@@ -17,6 +17,7 @@ permissions:
 
 env:
   GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}   # gh no tiene .git en el workspace: sin esto 'gh workflow run' falla
   REF: ${{ github.ref_name }}
   RUN_MINUTES: 240      # 4 horas de bot por run
   RELEVO_ANTES: 6       # minutos antes del final en que se lanza el siguiente run
