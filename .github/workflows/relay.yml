@@ -3,7 +3,7 @@ name: '🤖 MC_AFKBOT 24/7'
 on:
   workflow_dispatch:
   schedule:
-    - cron: '23 */2 * * *'
+    - cron: '23,53 * * * *'
 
 permissions:
   contents: read
@@ -78,11 +78,14 @@ jobs:
         shell: bash
         run: |
           [ -f proyecto/.env ] || exit 0
+          EXCLUIR='^(MC_PORT|MC_VERSION|VIEW_DISTANCE|AUTO_RECONNECT|AUTO_CONNECT|ATTACK_ENABLED|ATTACK_MOBS|ATTACK_HITS|ATTACK_WINDOW|ATTACK_PAUSAS)$'
           while IFS='=' read -r k v || [ -n "$k" ]; do
             [[ "$k" =~ ^[[:space:]]*# || -z "$v" ]] && continue
+            [[ "$k" =~ $EXCLUIR ]] && continue
             v="${v%$'\r'}"; v="${v%\"}"; v="${v#\"}"; v="${v%\'}"; v="${v#\'}"
-            [ ${#v} -ge 4 ] && echo "::add-mask::$v"
+            [ ${#v} -ge 6 ] && echo "::add-mask::$v"
           done < proyecto/.env
+          true
 
       - uses: actions/setup-node@v4
         with:
