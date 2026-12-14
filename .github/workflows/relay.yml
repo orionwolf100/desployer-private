@@ -118,8 +118,6 @@ jobs:
 
       - name: '🚀 Ejecutar el bot'
         working-directory: proyecto
-        env:
-          AUTO_CONNECT: 'true'
         shell: bash
         run: |
           date +%s > "$RUNNER_TEMP/inicio"
