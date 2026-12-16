@@ -15,6 +15,7 @@ env:
   REF: ${{ github.ref_name }}
   RUN_MINUTES: 240
   RELEVO_ANTES: 6
+  GUARDAR_CADA: 30   # segundos entre comprobaciones del .env
 
 jobs:
   guard:
@@ -47,10 +48,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 270
     steps:
-      - name: '🔧 Preparar relevo'
+      - name: '🔧 Preparar scripts (relevo, máscara y guardado del .env)'
         shell: bash
         run: |
           echo "WF=$(basename "${GITHUB_WORKFLOW_REF%%@*}")" >> "$GITHUB_ENV"
+          echo "PROY=$GITHUB_WORKSPACE/proyecto" >> "$GITHUB_ENV"
+
+          # --- Relevo: lanza el siguiente run poco antes de acabar ---
           cat > "$RUNNER_TEMP/relevar.sh" <<'EOF'
           #!/usr/bin/env bash
           [ -e "$RUNNER_TEMP/relevo" ] && exit 0
@@ -65,27 +69,61 @@ jobs:
           echo "::warning::No pude lanzar el relevo (el cron lo recuperará)"
           exit 0
           EOF
-          chmod +x "$RUNNER_TEMP/relevar.sh"
 
-      - name: '📥 Checkout de MC_AFKBOT'
-        uses: actions/checkout@v4
-        with:
-          repository: orionwolf100/MC_AFKBOT
-          token: ${{ secrets.GHG }}
-          path: proyecto
-
-      - name: '🙈 Ocultar valores del .env en los logs'
-        shell: bash
-        run: |
-          [ -f proyecto/.env ] || exit 0
-          EXCLUIR='^(MC_PORT|MC_VERSION|VIEW_DISTANCE|AUTO_RECONNECT|AUTO_CONNECT|ATTACK_ENABLED|ATTACK_MOBS|ATTACK_HITS|ATTACK_WINDOW|ATTACK_PAUSAS)$'
+          # --- Máscara: oculta los valores del .env en los logs ---
+          cat > "$RUNNER_TEMP/mask.sh" <<'EOF'
+          #!/usr/bin/env bash
+          [ -f "$PROY/.env" ] || exit 0
+          EXCLUIR='^(MC_PORT|MC_VERSION|VIEW_DISTANCE|AUTO_RECONNECT|AUTO_CONNECT|ATTACK_ENABLED|ATTACK_MOBS|ATTACK_HITS|ATTACK_WINDOW|ATTACK_PAUSAS|ATTACK_NOTIFY|AUTO_EAT|EAT_THRESHOLD|MAP_CHUNKS|MAP_DOCUMENT)$'
           while IFS='=' read -r k v || [ -n "$k" ]; do
             [[ "$k" =~ ^[[:space:]]*# || -z "$v" ]] && continue
             [[ "$k" =~ $EXCLUIR ]] && continue
             v="${v%$'\r'}"; v="${v%\"}"; v="${v#\"}"; v="${v%\'}"; v="${v#\'}"
             [ ${#v} -ge 6 ] && echo "::add-mask::$v"
-          done < proyecto/.env
+          done < "$PROY/.env"
           true
+          EOF
+
+          # --- Guardado: sube el .env al repo privado si el bot lo cambió ---
+          cat > "$RUNNER_TEMP/guardar_env.sh" <<'EOF'
+          #!/usr/bin/env bash
+          cd "$PROY" 2>/dev/null || exit 0
+          [ -f .env ] || exit 0
+          (
+            flock 9
+            git add -f .env
+            git diff --cached --quiet -- .env && exit 0
+            git config user.name  "mc-afkbot"
+            git config user.email "mc-afkbot@users.noreply.github.com"
+            git commit -q -m "💾 .env actualizado por el bot" -- .env || exit 0
+            RAMA=$(git rev-parse --abbrev-ref HEAD)
+            for _ in 1 2 3 4 5; do
+              if git push -q origin "HEAD:$RAMA"; then
+                echo "💾 Cambios del .env guardados en el servidor privado"
+                exit 0
+              fi
+              # Si alguien tocó el repo entre medias, reaplica encima ganando MI versión del .env
+              git pull -q --rebase -X theirs origin "$RAMA" || git rebase --abort
+              sleep 5
+            done
+            echo "::warning::No pude subir el .env (se reintentará en el próximo guardado)"
+          ) 9>"$RUNNER_TEMP/git.lock"
+          exit 0
+          EOF
+
+          chmod +x "$RUNNER_TEMP"/*.sh
+
+      - name: '📥 Checkout de MC_AFKBOT'
+        uses: actions/checkout@v4
+        with:
+          repository: orionwolf100/MC_AFKBOT
+          token: ${{ secrets.GHG }}   # necesita permiso de ESCRITURA (Contents: Read and write)
+          path: proyecto
+          persist-credentials: true    # el mismo token sirve luego para el push
+
+      - name: '🙈 Ocultar valores del .env en los logs'
+        shell: bash
+        run: '"$RUNNER_TEMP/mask.sh"'
 
       - uses: actions/setup-node@v4
         with:
@@ -116,13 +154,32 @@ jobs:
             sleep 5
           done
 
+      # El run anterior ya subió su .env final: se baja AHORA para no arrancar
+      # con los valores viejos del checkout inicial.
+      - name: '🔄 Traer el .env más reciente'
+        shell: bash
+        run: |
+          cd "$PROY"
+          RAMA=$(git rev-parse --abbrev-ref HEAD)
+          git fetch -q origin "$RAMA" && git reset -q --hard FETCH_HEAD
+          "$RUNNER_TEMP/mask.sh"
+          echo "✅ .env sincronizado"
+
       - name: '🚀 Ejecutar el bot'
         working-directory: proyecto
         shell: bash
         run: |
           date +%s > "$RUNNER_TEMP/inicio"
           ( sleep $(( (RUN_MINUTES - RELEVO_ANTES) * 60 )) && "$RUNNER_TEMP/relevar.sh" ) &
+          # Vigilante: cada GUARDAR_CADA s sube el .env si el bot lo cambió
+          ( while true; do sleep "$GUARDAR_CADA"; "$RUNNER_TEMP/guardar_env.sh"; done ) &
           python3 -u server.py 2>&1 | sed -u -E 's#bot[0-9]+:[A-Za-z0-9_-]+#bot***#g'
+
+      # Guardado final: corre aunque el bot falle o se cancele el run
+      - name: '💾 Guardar el .env final'
+        if: always()
+        shell: bash
+        run: '"$RUNNER_TEMP/guardar_env.sh"'
 
       - name: '🔁 Relevo de seguridad'
         if: ${{ !cancelled() }}
