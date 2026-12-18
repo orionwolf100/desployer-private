@@ -8,6 +8,7 @@ on:
 jobs:
   run:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -18,4 +19,4 @@ jobs:
           python-version: '3.11'
 
       - name: Ejecutar script
-        run: python simulador.py
+        run: python -u simulador.py
