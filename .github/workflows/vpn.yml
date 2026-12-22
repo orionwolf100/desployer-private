@@ -55,7 +55,6 @@ jobs:
         run: |
           echo "WF=$(basename "${GITHUB_WORKFLOW_REF%%@*}")" >> "$GITHUB_ENV"
           echo "PROY=$GITHUB_WORKSPACE/proyecto" >> "$GITHUB_ENV"
-
           # --- Relevo: lanza el siguiente run poco antes de acabar ---
           cat > "$RUNNER_TEMP/relevar.sh" <<'EOF'
           #!/usr/bin/env bash
@@ -71,8 +70,7 @@ jobs:
           echo "::warning::No pude lanzar el relevo (el cron lo recuperará)"
           exit 0
           EOF
-
-          # --- Máscara: oculta los valores del .env en los logs ---
+          # --- Máscara: oculta los valores del .env en los logs del resto de steps ---
           cat > "$RUNNER_TEMP/mask.sh" <<'EOF'
           #!/usr/bin/env bash
           [ -f "$PROY/.env" ] || exit 0
@@ -83,7 +81,6 @@ jobs:
           done < "$PROY/.env"
           true
           EOF
-
           # --- Guardado: sube .env y data/ al repo privado si cambiaron ---
           cat > "$RUNNER_TEMP/guardar.sh" <<'EOF'
           #!/usr/bin/env bash
@@ -110,7 +107,6 @@ jobs:
           ) 9>"$RUNNER_TEMP/git.lock"
           exit 0
           EOF
-
           # --- Aviso Telegram ---
           cat > "$RUNNER_TEMP/aviso.sh" <<'EOF'
           #!/usr/bin/env bash
@@ -120,7 +116,6 @@ jobs:
             -d chat_id="${TG_CHAT}" --data-urlencode "text=${TEXTO}" >/dev/null || true
           exit 0
           EOF
-
           chmod +x "$RUNNER_TEMP"/*.sh
 
       - name: '📥 Checkout del servidor VPN (rtcRelayServer)'
@@ -146,7 +141,7 @@ jobs:
         run: |
           cd proyecto
           go build -trimpath -ldflags="-s -w" -o rtcvpn-server ./cmd/rtcvpn-server
-          ./rtcvpn-server -print-key >/dev/null   # valida .env y claves; no imprime nada
+          ./rtcvpn-server -print-key >/dev/null 2>&1   # valida .env y claves; no imprime nada
           echo "✅ binario compilado y configuración válida"
 
       - name: '⏳ Esperar el relevo (que termine el run anterior)'
@@ -171,26 +166,50 @@ jobs:
           "$RUNNER_TEMP/mask.sh"
           echo "✅ .env sincronizado"
 
-      - name: '🚀 Ejecutar la VPN'
+      - name: '🚀 Ejecutar la VPN (en silencio absoluto)'
         working-directory: proyecto
         shell: bash
         run: |
           date +%s > "$RUNNER_TEMP/inicio"
           "$RUNNER_TEMP/aviso.sh" "🛡️ VPN arriba (run ${GITHUB_RUN_NUMBER}) — modo 100% saliente — commit $(git rev-parse --short HEAD)"
+
+          # Relevo: lanza el siguiente run poco antes de acabar
           ( sleep $(( (RUN_MINUTES - RELEVO_ANTES) * 60 )) && "$RUNNER_TEMP/relevar.sh" ) &
+
           # Vigilante: cada GUARDAR_CADA s sube .env/data si cambiaron
           ( while true; do sleep "$GUARDAR_CADA"; "$RUNNER_TEMP/guardar.sh"; done ) &
-          ./rtcvpn-server 2>&1 | sed -u -E \
-            -e 's/\+?[0-9]{6,}/***/g' \
-            -e 's/([0-9]{1,3}\.){3}[0-9]{1,3}/*.*.*.*/g' \
-            -e 's/toDus/***/gI' \
-            -e 's/(clave señalización):.*/\1: ***/I'
+
+          # --- VPN en silencio absoluto: nada de su salida llega a los logs ---
+          # Se guarda en $RUNNER_TEMP/vpn.log (efímero, se borra al acabar el job).
+          # Solo se publica como artifact si el step falla.
+          ./rtcvpn-server > "$RUNNER_TEMP/vpn.log" 2>&1 &
+          VPN_PID=$!
+
+          # Heartbeat opcional: 1 línea cada 5 min, SIN contenido del log
+          ( while kill -0 "$VPN_PID" 2>/dev/null; do sleep 300; echo "🟢 $(date +%H:%M) VPN sigue viva"; done ) &
+          HB_PID=$!
+
+          # Esperar al servidor y propagar su código de salida real
+          wait "$VPN_PID"
+          RC=$?
+          kill "$HB_PID" 2>/dev/null || true
+          echo "🏁 VPN terminó con código $RC"
+          exit $RC
 
       # Guardado final: corre aunque la VPN falle o se cancele el run
       - name: '💾 Guardar el .env final'
         if: always()
         shell: bash
         run: '"$RUNNER_TEMP/guardar.sh"'
+
+      - name: '📎 Subir log de la VPN (solo si falló)'
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vpn-log-${{ github.run_number }}
+          path: ${{ runner.temp }}/vpn.log
+          retention-days: 3
+          if-no-files-found: ignore
 
       - name: '📣 Avisar fallo por Telegram'
         if: failure()
