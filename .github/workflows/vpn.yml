@@ -1,19 +1,5 @@
 name: '🛡️ RTCVPN 24/7'
 
-# Mantiene el servidor VPN (repo privado orionwolf100/rtcRelayServer) corriendo
-# en un runner de GitHub, con el mismo sistema de relevo del bot (relay.yml):
-#
-#   1. Relevo: 6 min antes del límite (4 h) lanza el siguiente run; el cron
-#      '23,53 * * * *' lo recupera si algo cae. Solo un run activo a la vez.
-#   2. Modo 100% SALIENTE (RTCVPN_TURN_MODE=todus del .env del repo): la
-#      señalización va por XMPP saliente y el WebRTC por el TURN PÚBLICO de
-#      toDus (IQ todus:turn:cred). El runner NO necesita IP pública ni
-#      puertos de entrada (GitHub los bloquea); el tráfico a Internet sale
-#      por net.Dial del propio runner.
-#   3. .env y data/ (claves de señalización): si cambian, se suben de vuelta
-#      al repo privado; el siguiente run arranca con la última versión.
-#   4. Avisos por Telegram al arrancar y si algo falla (secrets TG_*).
-
 on:
   workflow_dispatch:
   schedule:
@@ -190,11 +176,15 @@ jobs:
         shell: bash
         run: |
           date +%s > "$RUNNER_TEMP/inicio"
-          "$RUNNER_TEMP/aviso.sh" "🛡️ VPN arriba (run ${GITHUB_RUN_NUMBER}) — TURN toDus (100% saliente) — commit $(git rev-parse --short HEAD)"
+          "$RUNNER_TEMP/aviso.sh" "🛡️ VPN arriba (run ${GITHUB_RUN_NUMBER}) — modo 100% saliente — commit $(git rev-parse --short HEAD)"
           ( sleep $(( (RUN_MINUTES - RELEVO_ANTES) * 60 )) && "$RUNNER_TEMP/relevar.sh" ) &
           # Vigilante: cada GUARDAR_CADA s sube .env/data si cambiaron
           ( while true; do sleep "$GUARDAR_CADA"; "$RUNNER_TEMP/guardar.sh"; done ) &
-          ./rtcvpn-server 2>&1 | sed -u -E 's/\b53[0-9]{8}\b/53*******/g'
+          ./rtcvpn-server 2>&1 | sed -u -E \
+            -e 's/\+?[0-9]{6,}/***/g' \
+            -e 's/([0-9]{1,3}\.){3}[0-9]{1,3}/*.*.*.*/g' \
+            -e 's/toDus/***/gI' \
+            -e 's/(clave señalización):.*/\1: ***/I'
 
       # Guardado final: corre aunque la VPN falle o se cancele el run
       - name: '💾 Guardar el .env final'
