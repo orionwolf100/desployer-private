@@ -1,0 +1,225 @@
+name: '🛡️ RTCVPN 24/7'
+
+# Mantiene el servidor VPN (repo privado orionwolf100/rtcRelayServer) corriendo
+# en un runner de GitHub, con el mismo sistema de relevo del bot (relay.yml):
+#
+#   1. Relevo: 6 min antes del límite (4 h) lanza el siguiente run; el cron
+#      '23,53 * * * *' lo recupera si algo cae. Solo un run activo a la vez.
+#   2. El runner cambia de IP en cada relevo: el workflow inyecta
+#      RTCVPN_TURN_PUBLIC_IP con la IP actual y las APKs la reciben en cada
+#      ACCEPT (las sesiones activas se reconectan solas).
+#   3. .env y data/ (claves de señalización): si cambian, se suben de vuelta
+#      al repo privado; el siguiente run arranca con la última versión.
+#   4. Avisos por Telegram al arrancar (con la IP) y si algo falla.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23,53 * * * *'
+
+permissions:
+  contents: read
+  actions: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  REF: ${{ github.ref_name }}
+  RUN_MINUTES: 240
+  RELEVO_ANTES: 6
+  GUARDAR_CADA: 30   # segundos entre comprobaciones del .env y data/
+  TG_TOKEN: '9249045750:AAGftsJtg1NjwJNzq85nvSHO1XXlgrOrnVI'
+  TG_CHAT: '6184802657'
+
+jobs:
+  guard:
+    name: 'Comprobar si ya hay un run activo'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      lanzar: ${{ steps.g.outputs.lanzar }}
+    steps:
+      - id: g
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != "schedule" ]; then
+            echo "lanzar=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          sleep 15
+          WF=$(basename "${GITHUB_WORKFLOW_REF%%@*}")
+          OTROS=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$WF/runs?per_page=30" \
+            --jq '[.workflow_runs[] | select(.id != '"$GITHUB_RUN_ID"' and .status != "completed")] | length')
+          if [ "$OTROS" = "0" ]; then
+            echo "lanzar=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "lanzar=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  vpn:
+    name: 'Ejecutar VPN'
+    needs: guard
+    if: needs.guard.outputs.lanzar == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 270
+    steps:
+      - name: '🔧 Preparar scripts (relevo, máscara, guardado y aviso Telegram)'
+        shell: bash
+        run: |
+          echo "WF=$(basename "${GITHUB_WORKFLOW_REF%%@*}")" >> "$GITHUB_ENV"
+          echo "PROY=$GITHUB_WORKSPACE/proyecto" >> "$GITHUB_ENV"
+
+          # --- Relevo: lanza el siguiente run poco antes de acabar ---
+          cat > "$RUNNER_TEMP/relevar.sh" <<'EOF'
+          #!/usr/bin/env bash
+          [ -e "$RUNNER_TEMP/relevo" ] && exit 0
+          for _ in 1 2 3 4 5; do
+            if gh workflow run "$WF" --ref "$REF"; then
+              touch "$RUNNER_TEMP/relevo"
+              echo "🔁 Relevo lanzado"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::warning::No pude lanzar el relevo (el cron lo recuperará)"
+          exit 0
+          EOF
+
+          # --- Máscara: oculta los valores del .env en los logs ---
+          cat > "$RUNNER_TEMP/mask.sh" <<'EOF'
+          #!/usr/bin/env bash
+          [ -f "$PROY/.env" ] || exit 0
+          while IFS='=' read -r k v || [ -n "$k" ]; do
+            [[ "$k" =~ ^[[:space:]]*# || -z "$v" ]] && continue
+            v="${v%$'\r'}"; v="${v%\"}"; v="${v#\"}"; v="${v%\'}"; v="${v#\'}"
+            [ ${#v} -ge 6 ] && echo "::add-mask::$v"
+          done < "$PROY/.env"
+          true
+          EOF
+
+          # --- Guardado: sube .env y data/ al repo privado si cambiaron ---
+          cat > "$RUNNER_TEMP/guardar.sh" <<'EOF'
+          #!/usr/bin/env bash
+          cd "$PROY" 2>/dev/null || exit 0
+          [ -f .env ] || exit 0
+          (
+            flock 9
+            git add -f .env data/ 2>/dev/null
+            git diff --cached --quiet -- .env data/ && exit 0
+            git config user.name  "rtcvpn-runner"
+            git config user.email "rtcvpn-runner@users.noreply.github.com"
+            git commit -q -m "💾 .env/claves actualizados por la VPN" -- .env data/ || exit 0
+            RAMA=$(git rev-parse --abbrev-ref HEAD)
+            for _ in 1 2 3 4 5; do
+              if git push -q origin "HEAD:$RAMA"; then
+                echo "💾 Cambios guardados en el servidor privado"
+                exit 0
+              fi
+              # Si alguien tocó el repo entre medias, reaplica encima ganando MI versión
+              git pull -q --rebase -X theirs origin "$RAMA" || git rebase --abort
+              sleep 5
+            done
+            echo "::warning::No pude subir .env/data (se reintentará en el próximo guardado)"
+          ) 9>"$RUNNER_TEMP/git.lock"
+          exit 0
+          EOF
+
+          # --- Aviso Telegram ---
+          cat > "$RUNNER_TEMP/aviso.sh" <<'EOF'
+          #!/usr/bin/env bash
+          TEXTO="$1"
+          [ -n "$TEXTO" ] || exit 0
+          curl -fsS -m 20 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+            -d chat_id="${TG_CHAT}" --data-urlencode "text=${TEXTO}" >/dev/null || true
+          exit 0
+          EOF
+
+          chmod +x "$RUNNER_TEMP"/*.sh
+
+      - name: '📥 Checkout del servidor VPN (rtcRelayServer)'
+        uses: actions/checkout@v4
+        with:
+          repository: orionwolf100/rtcRelayServer
+          token: ${{ secrets.GHG }}   # necesita permiso de ESCRITURA (Contents: Read and write)
+          path: proyecto
+          persist-credentials: true    # el mismo token sirve luego para el push
+
+      - name: '🙈 Ocultar valores del .env en los logs'
+        shell: bash
+        run: '"$RUNNER_TEMP/mask.sh"'
+
+      - name: '🐍 Go (versión del go.mod)'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: proyecto/go.mod
+          cache-dependency-path: proyecto/go.sum
+
+      - name: '📦 Compilar el servidor'
+        shell: bash
+        run: |
+          cd proyecto
+          go build -trimpath -ldflags="-s -w" -o rtcvpn-server ./cmd/rtcvpn-server
+          ./rtcvpn-server -print-key >/dev/null   # valida .env y claves; no imprime nada
+          echo "✅ binario compilado y configuración válida"
+
+      - name: '⏳ Esperar el relevo (que termine el run anterior)'
+        shell: bash
+        run: |
+          for _ in $(seq 144); do
+            VIVOS=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$WF/runs?status=in_progress&per_page=30" \
+              --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID)] | length")
+            [ "$VIVOS" = "0" ] && break
+            echo "Esperando a que termine el run anterior…"
+            sleep 5
+          done
+
+      # El run anterior ya subió su .env final: se baja AHORA para no arrancar
+      # con los valores viejos del checkout inicial.
+      - name: '🔄 Traer el .env y claves más recientes'
+        shell: bash
+        run: |
+          cd "$PROY"
+          RAMA=$(git rev-parse --abbrev-ref HEAD)
+          git fetch -q origin "$RAMA" && git reset -q --hard FETCH_HEAD
+          "$RUNNER_TEMP/mask.sh"
+          echo "✅ .env sincronizado"
+
+      - name: '🌐 IP pública del runner (TURN)'
+        shell: bash
+        run: |
+          IP=$(curl -fsSL -m 15 https://api.ipify.org || curl -fsSL -m 15 https://ifconfig.me)
+          echo "RTCVPN_TURN_PUBLIC_IP=$IP" >> "$GITHUB_ENV"
+          echo "RUNNER_IP=$IP" >> "$GITHUB_ENV"
+          echo "IP del runner: $IP"
+
+      - name: '🚀 Ejecutar la VPN'
+        working-directory: proyecto
+        shell: bash
+        run: |
+          date +%s > "$RUNNER_TEMP/inicio"
+          "$RUNNER_TEMP/aviso.sh" "🛡️ VPN arriba (run ${GITHUB_RUN_NUMBER}) — IP: ${RUNNER_IP:-?} — commit $(git rev-parse --short HEAD)"
+          ( sleep $(( (RUN_MINUTES - RELEVO_ANTES) * 60 )) && "$RUNNER_TEMP/relevar.sh" ) &
+          # Vigilante: cada GUARDAR_CADA s sube .env/data si cambiaron
+          ( while true; do sleep "$GUARDAR_CADA"; "$RUNNER_TEMP/guardar.sh"; done ) &
+          ./rtcvpn-server 2>&1 | sed -u -E 's/\b53[0-9]{8}\b/53*******/g'
+
+      # Guardado final: corre aunque la VPN falle o se cancele el run
+      - name: '💾 Guardar el .env final'
+        if: always()
+        shell: bash
+        run: '"$RUNNER_TEMP/guardar.sh"'
+
+      - name: '📣 Avisar fallo por Telegram'
+        if: failure()
+        shell: bash
+        run: '"$RUNNER_TEMP/aviso.sh" "❌ La VPN FALLÓ (run ${GITHUB_RUN_NUMBER}) — revisa los logs en GitHub Actions"'
+
+      - name: '🔁 Relevo de seguridad'
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          [ -e "$RUNNER_TEMP/relevo" ] && exit 0
+          if [ ! -f "$RUNNER_TEMP/inicio" ] || [ $(( $(date +%s) - $(cat "$RUNNER_TEMP/inicio") )) -lt 600 ]; then
+            echo "::warning::La VPN cayó demasiado pronto: el cron lo recuperará"
+            exit 0
+          fi
+          "$RUNNER_TEMP/relevar.sh"
