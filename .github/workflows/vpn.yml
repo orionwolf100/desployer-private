@@ -5,12 +5,14 @@ name: '🛡️ RTCVPN 24/7'
 #
 #   1. Relevo: 6 min antes del límite (4 h) lanza el siguiente run; el cron
 #      '23,53 * * * *' lo recupera si algo cae. Solo un run activo a la vez.
-#   2. El runner cambia de IP en cada relevo: el workflow inyecta
-#      RTCVPN_TURN_PUBLIC_IP con la IP actual y las APKs la reciben en cada
-#      ACCEPT (las sesiones activas se reconectan solas).
+#   2. Modo 100% SALIENTE (RTCVPN_TURN_MODE=todus del .env del repo): la
+#      señalización va por XMPP saliente y el WebRTC por el TURN PÚBLICO de
+#      toDus (IQ todus:turn:cred). El runner NO necesita IP pública ni
+#      puertos de entrada (GitHub los bloquea); el tráfico a Internet sale
+#      por net.Dial del propio runner.
 #   3. .env y data/ (claves de señalización): si cambian, se suben de vuelta
 #      al repo privado; el siguiente run arranca con la última versión.
-#   4. Avisos por Telegram al arrancar (con la IP) y si algo falla.
+#   4. Avisos por Telegram al arrancar y si algo falla (secrets TG_*).
 
 on:
   workflow_dispatch:
@@ -28,8 +30,8 @@ env:
   RUN_MINUTES: 240
   RELEVO_ANTES: 6
   GUARDAR_CADA: 30   # segundos entre comprobaciones del .env y data/
-  TG_TOKEN: '9249045750:AAGftsJtg1NjwJNzq85nvSHO1XXlgrOrnVI'
-  TG_CHAT: '6184802657'
+  TG_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+  TG_CHAT: ${{ secrets.TG_CHAT_ID }}
 
 jobs:
   guard:
@@ -183,20 +185,12 @@ jobs:
           "$RUNNER_TEMP/mask.sh"
           echo "✅ .env sincronizado"
 
-      - name: '🌐 IP pública del runner (TURN)'
-        shell: bash
-        run: |
-          IP=$(curl -fsSL -m 15 https://api.ipify.org || curl -fsSL -m 15 https://ifconfig.me)
-          echo "RTCVPN_TURN_PUBLIC_IP=$IP" >> "$GITHUB_ENV"
-          echo "RUNNER_IP=$IP" >> "$GITHUB_ENV"
-          echo "IP del runner: $IP"
-
       - name: '🚀 Ejecutar la VPN'
         working-directory: proyecto
         shell: bash
         run: |
           date +%s > "$RUNNER_TEMP/inicio"
-          "$RUNNER_TEMP/aviso.sh" "🛡️ VPN arriba (run ${GITHUB_RUN_NUMBER}) — IP: ${RUNNER_IP:-?} — commit $(git rev-parse --short HEAD)"
+          "$RUNNER_TEMP/aviso.sh" "🛡️ VPN arriba (run ${GITHUB_RUN_NUMBER}) — TURN toDus (100% saliente) — commit $(git rev-parse --short HEAD)"
           ( sleep $(( (RUN_MINUTES - RELEVO_ANTES) * 60 )) && "$RUNNER_TEMP/relevar.sh" ) &
           # Vigilante: cada GUARDAR_CADA s sube .env/data si cambiaron
           ( while true; do sleep "$GUARDAR_CADA"; "$RUNNER_TEMP/guardar.sh"; done ) &

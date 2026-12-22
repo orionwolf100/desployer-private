@@ -22,8 +22,8 @@ permissions:
   contents: read
 
 env:
-  TG_TOKEN: '9249045750:AAGftsJtg1NjwJNzq85nvSHO1XXlgrOrnVI'
-  TG_CHAT: '6184802657'
+  TG_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+  TG_CHAT: ${{ secrets.TG_CHAT_ID }}
 
 jobs:
   apk:
