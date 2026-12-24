@@ -89,11 +89,14 @@ jobs:
           (
             flock 9
             git add -f .env data/ 2>/dev/null
-            git diff --cached --quiet -- .env data/ && exit 0
-            git config user.name  "rtcvpn-runner"
-            git config user.email "rtcvpn-runner@users.noreply.github.com"
-            git commit -q -m "💾 .env/claves actualizados por la VPN" -- .env data/ || exit 0
+            if ! git diff --cached --quiet -- .env data/; then
+              git config user.name  "rtcvpn-runner"
+              git config user.email "rtcvpn-runner@users.noreply.github.com"
+              git commit -q -m "💾 .env/claves actualizados por la VPN" -- .env data/ || exit 0
+            fi
             RAMA=$(git rev-parse --abbrev-ref HEAD)
+            # Salir solo si no queda ningún commit sin subir (reintenta push fallidos)
+            [ "$(git rev-list --count "origin/$RAMA..HEAD")" = 0 ] && exit 0
             for _ in 1 2 3 4 5; do
               if git push -q origin "HEAD:$RAMA"; then
                 echo "💾 Cambios guardados en el servidor privado"
@@ -182,7 +185,9 @@ jobs:
           # --- VPN en silencio absoluto: nada de su salida llega a los logs ---
           # Se guarda en $RUNNER_TEMP/vpn.log (efímero, se borra al acabar el job).
           # Solo se publica como artifact si el step falla.
-          ./rtcvpn-server > "$RUNNER_TEMP/vpn.log" 2>&1 &
+          # Se apaga solo a los RUN_MINUTES para no solaparse con el relevo
+          timeout --signal=TERM --kill-after=60s "${RUN_MINUTES}m" \
+            ./rtcvpn-server > "$RUNNER_TEMP/vpn.log" 2>&1 &
           VPN_PID=$!
 
           # Heartbeat opcional: 1 línea cada 5 min, SIN contenido del log
@@ -190,8 +195,8 @@ jobs:
           HB_PID=$!
 
           # Esperar al servidor y propagar su código de salida real
-          wait "$VPN_PID"
-          RC=$?
+          RC=0; wait "$VPN_PID" || RC=$?
+          [ "$RC" = 124 ] && RC=0   # 124 = apagado programado
           kill "$HB_PID" 2>/dev/null || true
           echo "🏁 VPN terminó con código $RC"
           exit $RC
