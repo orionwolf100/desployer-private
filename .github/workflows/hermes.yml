@@ -4,10 +4,18 @@
 # El agente real de https://github.com/NousResearch/hermes-agent, versión
 # Telegram, autocontenido en este repo:
 #   - Código: pip install hermes-agent[messaging] (PyPI, oficial + plataforma Telegram)
-#   - Config y ESTADO: hermes-home/.hermes (memoria, sesiones, skills)
-#   - Modelo: xkiro (secret XKIRO_API_KEY) · qwen/qwen3.8-omni-flash:free
+#   - Config y ESTADO: repo PRIVADO orionwolf100/hermes-state-private
+#     (se clona a hermes-home/.hermes — memoria, sesiones, skills).
+#     NADA de estado vive en este repo.
+#   - Modelo: xkiro (secret XKIRO_API_KEYS) · qwen/qwen3.8-omni-flash:free
 #
-# Secrets: TG_BOT_TOKEN, XKIRO_API_KEY, ALLOWED_USERS, TG_CHAT_ID (avisos), GHG
+# Secrets: TG_BOT_TOKEN, XKIRO_API_KEYS, ALLOWED_USERS, TG_CHAT_ID (avisos), GHG
+#          HERMES_STATE_TOKEN (opcional: token con acceso al repo de estado;
+#          si no está, se usa GHG — debe tener acceso a hermes-state-private)
+#
+# 🔇 Privacidad: SIN logs del bot en la consola del run. El log completo solo
+#    se sube como artefacto privado si el run FALLA (3 días de retención).
+#
 # Relevo cada 6 h + cron de recuperación. Aviso solo si FALLA.
 # =============================================================================
 
@@ -38,6 +46,10 @@ env:
   TELEGRAM_HOME_CHANNEL: '6184802657'   # canal casa = tu chat (entrega de cron)
   XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
   XKIRO_API_KEYS: ${{ secrets.XKIRO_API_KEYS }}   # 3 claves separadas por coma
+
+  # ⚡ Repo privado de estado (memoria, sesiones, skills del agente)
+  ESTADO_REPO: orionwolf100/hermes-state-private
+  ESTADO_TOKEN: ${{ secrets.HERMES_STATE_TOKEN || secrets.GHG }}
 
 jobs:
   guard:
@@ -93,27 +105,26 @@ jobs:
           exit 0
           EOF
 
-          # Guardado: sube TODO el estado de Hermes (memoria, sesiones, skills)
+          # Guardado: sube el estado de Hermes al repo PRIVADO de estado.
+          # Todo silencioso (>/dev/null): ni URLs ni tokens pueden asomar en logs.
           cat > "$RUNNER_TEMP/guardar.sh" <<'EOF'
           #!/usr/bin/env bash
-          cd "$GITHUB_WORKSPACE" 2>/dev/null || exit 0
+          cd "$HERMES_HOME" 2>/dev/null || exit 0
           [ -d .git ] || exit 0
           (
             flock 9
-            git add hermes-home/.hermes 2>/dev/null
-            if ! git diff --cached --quiet -- hermes-home/.hermes; then
+            git add -A 2>/dev/null
+            if ! git diff --cached --quiet; then
               git config user.name  "hermes-runner"
               git config user.email "hermes-runner@users.noreply.github.com"
-              git commit -q -m "💾 estado de Hermes persistido (memoria, sesiones)" -- hermes-home/.hermes || exit 0
+              git commit -q -m "💾 estado de Hermes persistido" || exit 0
             fi
-            RAMA=$(git rev-parse --abbrev-ref HEAD)
-            [ "$(git rev-list --count "origin/$RAMA..HEAD")" = 0 ] && exit 0
             for _ in 1 2 3 4 5; do
-              if git push -q origin "HEAD:$RAMA"; then
-                echo "💾 Estado de Hermes guardado"
+              if git push -q origin HEAD:main >/dev/null 2>&1; then
+                echo "💾 Estado de Hermes guardado (repo privado)"
                 exit 0
               fi
-              git pull -q --rebase -X theirs origin "$RAMA" || git rebase --abort
+              git pull -q --rebase -X theirs origin main >/dev/null 2>&1 || git rebase --abort
               sleep 5
             done
             echo "::warning::No pude subir el estado (se reintentará)"
@@ -133,9 +144,6 @@ jobs:
 
       - name: '📥 Checkout (este repo)'
         uses: actions/checkout@v4
-        with:
-          token: ${{ secrets.GHG }}   # para que guardar.sh pueda push
-          persist-credentials: true
 
       - name: '🐍 Python 3.12'
         uses: actions/setup-python@v5
@@ -159,12 +167,15 @@ jobs:
             sleep 5
           done
 
-      - name: '🔄 Traer estado más reciente'
+      - name: '⚡ Traer estado de Hermes (repo privado)'
         shell: bash
         run: |
-          cd "$GITHUB_WORKSPACE"
-          RAMA=$(git rev-parse --abbrev-ref HEAD)
-          git fetch -q origin "$RAMA" && git reset -q --hard FETCH_HEAD
+          mkdir -p "$GITHUB_WORKSPACE/hermes-home"
+          if ! git clone -q "https://x-access-token:${ESTADO_TOKEN}@github.com/${ESTADO_REPO}.git" \
+               "$GITHUB_WORKSPACE/hermes-home/.hermes" >/dev/null 2>&1; then
+            echo "::error::No pude clonar el repo de estado ${ESTADO_REPO} — revisa HERMES_STATE_TOKEN / GHG"
+            exit 1
+          fi
           echo "✅ estado de Hermes sincronizado"
 
       - name: '🔐 Preparar pool de claves xkiro (rotación automática)'
@@ -196,7 +207,7 @@ jobs:
           print(f"🔐 Pool custom:xkiro listo con {len(entries)} claves (round_robin)")
           PY
 
-      - name: '⚕ Ejecutar gateway de Hermes (logs visibles)'
+      - name: '⚕ Ejecutar gateway de Hermes (sin logs en consola)'
         shell: bash
         run: |
           date +%s > "$RUNNER_TEMP/inicio"
@@ -206,16 +217,13 @@ jobs:
           ( sleep $(( (RUN_MINUTES - RELEVO_ANTES) * 60 )) && "$RUNNER_TEMP/relevar.sh" ) &
           ( while true; do sleep "$GUARDAR_CADA"; "$RUNNER_TEMP/guardar.sh"; done ) &
 
+          # 🔇 Logs a archivo solamente: NADA visible en la consola del run
           timeout --signal=TERM --kill-after=60s "${RUN_MINUTES}m" \
-            hermes gateway run > >(tee "$RUNNER_TEMP/bot.log") 2>&1 &
+            hermes gateway run > "$RUNNER_TEMP/bot.log" 2>&1 &
           BOT_PID=$!
-
-          ( while kill -0 "$BOT_PID" 2>/dev/null; do sleep 300; echo "🟢 $(date +%H:%M) Hermes sigue vivo"; done ) &
-          HB_PID=$!
 
           RC=0; wait "$BOT_PID" || RC=$?
           [ "$RC" = "124" ] && RC=0
-          kill "$HB_PID" 2>/dev/null || true
           echo "🏁 Hermes terminó con código $RC"
           exit $RC
 
@@ -224,7 +232,7 @@ jobs:
         shell: bash
         run: '"$RUNNER_TEMP/guardar.sh"'
 
-      - name: '📎 Subir log (solo si falló)'
+      - name: '📎 Subir log (solo si falló, artefacto privado)'
         if: failure()
         uses: actions/upload-artifact@v4
         with:
