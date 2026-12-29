@@ -156,6 +156,18 @@ jobs:
           pip install "hermes-agent[messaging]"
           hermes --version
 
+      - name: '🩹 Parche xkiro: marcadores <value#N> en tools'
+        shell: bash
+        run: |
+          # xkiro compila los schemas de tools a gramáticas y le escapan
+          # marcadores <value#N> a los valores de enum → las tool calls llegan
+          # como "<value#90835904>create" y fallan la validación del enum.
+          # Fix: sin enums en el schema saliente (valores válidos pasan a la
+          # descripción) + scrub de marcadores en los args entrantes.
+          # El script es idempotente: si cambia la versión de hermes-agent,
+          # avisa (warning) en vez de romper el arranque.
+          python3 "$GITHUB_WORKSPACE/scripts/patch_xkiro.py"
+
       - name: '⏳ Esperar el relevo (que termine el run anterior)'
         shell: bash
         run: |
