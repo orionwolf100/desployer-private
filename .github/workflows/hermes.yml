@@ -36,6 +36,7 @@ env:
   TELEGRAM_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
   TELEGRAM_ALLOWED_USERS: ${{ secrets.ALLOWED_USERS }}
   XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
+  XKIRO_API_KEYS: ${{ secrets.XKIRO_API_KEYS }}   # 3 claves separadas por coma
 
 jobs:
   guard:
@@ -162,6 +163,34 @@ jobs:
           RAMA=$(git rev-parse --abbrev-ref HEAD)
           git fetch -q origin "$RAMA" && git reset -q --hard FETCH_HEAD
           echo "✅ estado de Hermes sincronizado"
+
+      - name: '🔐 Preparar pool de claves xkiro (rotación automática)'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+          keys = [k.strip() for k in os.environ.get("XKIRO_API_KEYS", "").split(",") if k.strip()]
+          if not keys:
+              raise SystemExit("::error::El secret XKIRO_API_KEYS está vacío")
+          home = pathlib.Path(os.environ["HERMES_HOME"]) / ".hermes"
+          home.mkdir(parents=True, exist_ok=True)
+          entries = [
+              {
+                  "source": f"manual:xkiro-{i+1}",
+                  "auth_type": "api_key",
+                  "access_token": k,
+                  "label": f"xkiro-{i+1}",
+                  "base_url": "https://api.xkiro.com/v1",
+              }
+              for i, k in enumerate(keys)
+          ]
+          (home / "auth.json").write_text(
+              json.dumps({"credential_pool": {"custom:xkiro": entries}}, indent=2),
+              encoding="utf-8",
+          )
+          os.chmod(home / "auth.json", 0o600)
+          print(f"🔐 Pool custom:xkiro listo con {len(entries)} claves (round_robin)")
+          PY
 
       - name: '⚕ Ejecutar gateway de Hermes (logs visibles)'
         shell: bash

@@ -2,3 +2,5 @@ hermes-home/.cache/
 hermes-home/.local/
 hermes-home/.npm/
 *.pyc
+hermes-home/.hermes/auth.json
+hermes-home/.hermes/.env
