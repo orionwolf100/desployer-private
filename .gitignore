@@ -1,0 +1,4 @@
+hermes-home/.cache/
+hermes-home/.local/
+hermes-home/.npm/
+*.pyc
