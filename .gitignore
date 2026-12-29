@@ -4,3 +4,13 @@ hermes-home/.npm/
 *.pyc
 hermes-home/.hermes/auth.json
 hermes-home/.hermes/.env
+# Volátiles de Hermes: cambian cada segundo, no aportan estado real
+hermes-home/.hermes/**/gateway.heartbeat
+hermes-home/.hermes/cron/ticker_heartbeat
+hermes-home/.hermes/cron/ticker_last_success
+hermes-home/.hermes/gateway.pid
+hermes-home/.hermes/gateway.lock
+hermes-home/.hermes/**/*.lock
+hermes-home/.hermes/**/*.pid
+hermes-home/.hermes/**/*.db-shm
+hermes-home/.hermes/**/*.db-wal
