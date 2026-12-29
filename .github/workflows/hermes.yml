@@ -3,7 +3,7 @@
 #
 # El agente real de https://github.com/NousResearch/hermes-agent, versión
 # Telegram, autocontenido en este repo:
-#   - Código: pip install hermes-agent (PyPI, oficial)
+#   - Código: pip install hermes-agent[messaging] (PyPI, oficial + plataforma Telegram)
 #   - Config y ESTADO: hermes-home/.hermes (memoria, sesiones, skills)
 #   - Modelo: xkiro (secret XKIRO_API_KEY) · qwen/qwen3.8-omni-flash:free
 #
@@ -141,7 +141,7 @@ jobs:
       - name: '📦 Instalar Hermes Agent (PyPI oficial)'
         run: |
           python -m pip install --upgrade pip
-          pip install hermes-agent
+          pip install "hermes-agent[messaging]"
           hermes --version
 
       - name: '⏳ Esperar el relevo (que termine el run anterior)'
