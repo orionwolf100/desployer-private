@@ -170,6 +170,9 @@ jobs:
       - name: '⚡ Traer estado de Hermes (repo privado)'
         shell: bash
         run: |
+          # OJO: el paso 'hermes --version' de la instalación ya crea .hermes
+          # (con .update_check dentro) → hay que limpiarlo antes de clonar
+          rm -rf "$GITHUB_WORKSPACE/hermes-home/.hermes"
           mkdir -p "$GITHUB_WORKSPACE/hermes-home"
           if ! git clone -q "https://x-access-token:${ESTADO_TOKEN}@github.com/${ESTADO_REPO}.git" \
                "$GITHUB_WORKSPACE/hermes-home/.hermes" >/dev/null 2>&1; then
