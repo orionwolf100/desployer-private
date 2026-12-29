@@ -1,0 +1,267 @@
+# =============================================================================
+# 🚀 HERMES AGENT 24/7 — versión Telegram, autocontenida en este repo
+#
+# Todo vive aquí: código (hermes/), estado (hermes/data, hermes/workspace con
+# la memoria y sesiones del agente) y este workflow. Sin repos externos.
+#
+# Secrets necesarios: TG_API_ID, TG_API_HASH, TG_BOT_TOKEN, TG_CHAT_ID,
+#   XKIRO_API_KEY (claves IA: secret + hermes/apis.txt + data/api_keys.json),
+#   GHG (token de GitHub del usuario: agente personal), ALLOWED_USERS.
+#
+# Relevo cada 6 h + cron cada 30 min de recuperación. Estado persistido en
+# hermes/data + hermes/workspace. Aviso solo si FALLA (nada por relevo).
+# =============================================================================
+
+name: '🚀 Hermes Agent 24/7'
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17,47 * * * *'
+
+permissions:
+  contents: read
+  actions: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  REF: ${{ github.ref_name }}
+  RUN_MINUTES: 360
+  RELEVO_ANTES: 6
+  GUARDAR_CADA: 30
+  TG_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+  TG_CHAT: ${{ secrets.TG_CHAT_ID }}
+
+  TG_API_ID: ${{ secrets.TG_API_ID }}
+  TG_API_HASH: ${{ secrets.TG_API_HASH }}
+  TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+  XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
+  XKIRO_MODEL: ${{ secrets.XKIRO_MODEL }}
+  XKIRO_API_KEYS: ${{ secrets.XKIRO_API_KEYS }}
+  MULTI_API_KEYS: ${{ secrets.MULTI_API_KEYS }}
+  NANOBOT_MODEL: ${{ secrets.NANOBOT_MODEL }}
+  ALLOWED_USERS: ${{ secrets.ALLOWED_USERS }}
+  PLUGINS: ${{ secrets.PLUGINS }}
+  GITHUB_TOKEN: ${{ secrets.GHG }}   # agente personal de GitHub
+
+jobs:
+  guard:
+    name: 'Comprobar si ya hay un run activo'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      lanzar: ${{ steps.g.outputs.lanzar }}
+    steps:
+      - id: g
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != "schedule" ]; then
+            echo "lanzar=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          sleep 15
+          WF=$(basename "${GITHUB_WORKFLOW_REF%%@*}")
+          OTROS=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$WF/runs?per_page=30" \
+            --jq '[.workflow_runs[] | select(.id != '"$GITHUB_RUN_ID"' and .status != "completed")] | length')
+          if [ "$OTROS" = "0" ]; then
+            echo "lanzar=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "lanzar=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  hermes:
+    name: 'Ejecutar Hermes'
+    needs: guard
+    if: needs.guard.outputs.lanzar == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 390
+    steps:
+      - name: '🔧 Preparar scripts (relevo, máscara, guardado y aviso)'
+        shell: bash
+        run: |
+          echo "WF=$(basename "${GITHUB_WORKFLOW_REF%%@*}")" >> "$GITHUB_ENV"
+          echo "PROY=$GITHUB_WORKSPACE/hermes" >> "$GITHUB_ENV"
+
+          cat > "$RUNNER_TEMP/relevar.sh" <<'EOF'
+          #!/usr/bin/env bash
+          [ -e "$RUNNER_TEMP/relevo" ] && exit 0
+          for _ in 1 2 3 4 5; do
+            if gh workflow run "$WF" --ref "$REF"; then
+              touch "$RUNNER_TEMP/relevo"
+              echo "🔁 Relevo lanzado"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::warning::No pude lanzar el relevo (el cron lo recuperará)"
+          exit 0
+          EOF
+
+          cat > "$RUNNER_TEMP/mask.sh" <<'EOF'
+          #!/usr/bin/env bash
+          [ -f "$PROY/.env" ] || exit 0
+          while IFS='=' read -r k v || [ -n "$k" ]; do
+            [[ "$k" =~ ^[[:space:]]*# || -z "$v" ]] && continue
+            v="${v%$'\r'}"; v="${v%\"}"; v="${v#\"}"; v="${v%\'}"; v="${v#\'}"
+            [ ${#v} -ge 6 ] && echo "::add-mask::$v"
+          done < "$PROY/.env"
+          if [ -f "$PROY/data/api_keys.json" ]; then
+            grep -o '"sk-[^"]*"' "$PROY/data/api_keys.json" 2>/dev/null \
+              | tr -d '"' | while read -r k; do echo "::add-mask::$k"; done
+          fi
+          true
+          EOF
+
+          # Guardado: sube TODO el estado de Hermes (data + workspace con su memoria)
+          cat > "$RUNNER_TEMP/guardar.sh" <<'EOF'
+          #!/usr/bin/env bash
+          cd "$PROY" 2>/dev/null || exit 0
+          [ -d .git ] || exit 0
+          (
+            flock 9
+            mkdir -p data workspace
+            git add data/ workspace/ 2>/dev/null
+            if ! git diff --cached --quiet -- data/ workspace/; then
+              git config user.name  "hermes-runner"
+              git config user.email "hermes-runner@users.noreply.github.com"
+              git commit -q -m "💾 estado de Hermes persistido (sesiones, memoria, claves)" -- data/ workspace/ || exit 0
+            fi
+            RAMA=$(git rev-parse --abbrev-ref HEAD)
+            [ "$(git rev-list --count "origin/$RAMA..HEAD")" = 0 ] && exit 0
+            for _ in 1 2 3 4 5; do
+              if git push -q origin "HEAD:$RAMA"; then
+                echo "💾 Estado de Hermes guardado"
+                exit 0
+              fi
+              git pull -q --rebase -X theirs origin "$RAMA" || git rebase --abort
+              sleep 5
+            done
+            echo "::warning::No pude subir el estado (se reintentará)"
+          ) 9>"$RUNNER_TEMP/git.lock"
+          exit 0
+          EOF
+
+          cat > "$RUNNER_TEMP/aviso.sh" <<'EOF'
+          #!/usr/bin/env bash
+          TEXTO="$1"
+          [ -n "$TEXTO" ] || exit 0
+          curl -fsS -m 20 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+            -d chat_id="${TG_CHAT}" --data-urlencode "text=${TEXTO}" >/dev/null || true
+          exit 0
+          EOF
+          chmod +x "$RUNNER_TEMP"/*.sh
+
+      - name: '📥 Checkout (este mismo repo, con permiso de escritura)'
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GHG }}   # para que guardar.sh pueda push
+          persist-credentials: true
+
+      - name: '🐍 Python 3.12'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: hermes/pyproject.toml
+
+      - name: '📦 Instalar dependencias'
+        working-directory: hermes
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+          python -c "import tgcrypto" 2>/dev/null || pip install tgcrypto || true
+
+      - name: '🔐 Generar .env (respaldo; los secrets ya están en el entorno)'
+        shell: bash
+        run: |
+          cat > "$PROY/.env" <<EOF
+          TG_API_ID=${TG_API_ID}
+          TG_API_HASH=${TG_API_HASH}
+          TG_BOT_TOKEN=${TG_BOT_TOKEN}
+          NANOBOT_WORKSPACE=workspace
+          ECONOMY_ENABLED=true
+          ECONOMY_COMPACT_AFTER_TURNS=40
+          EOF
+          chmod 600 "$PROY/.env"
+          "$RUNNER_TEMP/mask.sh"
+
+      - name: '⏳ Esperar el relevo (que termine el run anterior)'
+        shell: bash
+        run: |
+          for _ in $(seq 144); do
+            VIVOS=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$WF/runs?status=in_progress&per_page=30" \
+              --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID)] | length")
+            [ "$VIVOS" = "0" ] && break
+            echo "Esperando a que termine el run anterior…"
+            sleep 5
+          done
+
+      - name: '🔄 Traer data/workspace más recientes'
+        shell: bash
+        run: |
+          cd "$PROY"
+          RAMA=$(git rev-parse --abbrev-ref HEAD)
+          git fetch -q origin "$RAMA" && git reset -q --hard FETCH_HEAD
+          cat > "$PROY/.env" <<EOF
+          TG_API_ID=${TG_API_ID}
+          TG_API_HASH=${TG_API_HASH}
+          TG_BOT_TOKEN=${TG_BOT_TOKEN}
+          NANOBOT_WORKSPACE=workspace
+          ECONOMY_ENABLED=true
+          ECONOMY_COMPACT_AFTER_TURNS=40
+          EOF
+          chmod 600 "$PROY/.env"
+          "$RUNNER_TEMP/mask.sh"
+          echo "✅ data/workspace sincronizados y .env regenerado"
+
+      - name: '🚀 Ejecutar Hermes (logs visibles)'
+        working-directory: hermes
+        shell: bash
+        run: |
+          date +%s > "$RUNNER_TEMP/inicio"
+
+          ( sleep $(( (RUN_MINUTES - RELEVO_ANTES) * 60 )) && "$RUNNER_TEMP/relevar.sh" ) &
+          ( while true; do sleep "$GUARDAR_CADA"; "$RUNNER_TEMP/guardar.sh"; done ) &
+
+          timeout --signal=TERM --kill-after=60s "${RUN_MINUTES}m" \
+            python -u -m bot > >(tee "$RUNNER_TEMP/bot.log") 2>&1 &
+          BOT_PID=$!
+
+          ( while kill -0 "$BOT_PID" 2>/dev/null; do sleep 300; echo "🟢 $(date +%H:%M) Hermes sigue vivo"; done ) &
+          HB_PID=$!
+
+          RC=0; wait "$BOT_PID" || RC=$?
+          [ "$RC" = "124" ] && RC=0
+          kill "$HB_PID" 2>/dev/null || true
+          echo "🏁 Hermes terminó con código $RC"
+          exit $RC
+
+      - name: '💾 Guardar data/workspace finales'
+        if: always()
+        shell: bash
+        run: '"$RUNNER_TEMP/guardar.sh"'
+
+      - name: '📎 Subir log (solo si falló)'
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hermes-log-${{ github.run_number }}
+          path: ${{ runner.temp }}/bot.log
+          retention-days: 3
+          if-no-files-found: ignore
+
+      - name: '📣 Avisar fallo por Telegram'
+        if: failure()
+        shell: bash
+        run: '"$RUNNER_TEMP/aviso.sh" "❌ Hermes FALLÓ (run ${GITHUB_RUN_NUMBER}) — revisa los logs"'
+
+      - name: '🔁 Relevo de seguridad'
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          [ -e "$RUNNER_TEMP/relevo" ] && exit 0
+          if [ ! -f "$RUNNER_TEMP/inicio" ] || [ $(( $(date +%s) - $(cat "$RUNNER_TEMP/inicio") )) -lt 600 ]; then
+            echo "::warning::Hermes cayó demasiado pronto: el cron lo recuperará"
+            exit 0
+          fi
+          "$RUNNER_TEMP/relevar.sh"
