@@ -35,6 +35,7 @@ env:
   # Hermes: gateway de Telegram
   TELEGRAM_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
   TELEGRAM_ALLOWED_USERS: ${{ secrets.ALLOWED_USERS }}
+  TELEGRAM_HOME_CHANNEL: '6184802657'   # canal casa = tu chat (entrega de cron)
   XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
   XKIRO_API_KEYS: ${{ secrets.XKIRO_API_KEYS }}   # 3 claves separadas por coma
 
@@ -73,7 +74,9 @@ jobs:
         shell: bash
         run: |
           echo "WF=$(basename "${GITHUB_WORKFLOW_REF%%@*}")" >> "$GITHUB_ENV"
-          echo "HERMES_HOME=$GITHUB_WORKSPACE/hermes-home" >> "$GITHUB_ENV"
+          # OJO: Hermes usa HERMES_HOME como el directorio .hermes en sí
+          # (no como HOME) — por eso apunta al subdirectorio .hermes
+          echo "HERMES_HOME=$GITHUB_WORKSPACE/hermes-home/.hermes" >> "$GITHUB_ENV"
 
           cat > "$RUNNER_TEMP/relevar.sh" <<'EOF'
           #!/usr/bin/env bash
@@ -172,7 +175,8 @@ jobs:
           keys = [k.strip() for k in os.environ.get("XKIRO_API_KEYS", "").split(",") if k.strip()]
           if not keys:
               raise SystemExit("::error::El secret XKIRO_API_KEYS está vacío")
-          home = pathlib.Path(os.environ["HERMES_HOME"]) / ".hermes"
+          # HERMES_HOME YA es el directorio .hermes (ver paso de scripts)
+          home = pathlib.Path(os.environ["HERMES_HOME"])
           home.mkdir(parents=True, exist_ok=True)
           entries = [
               {
@@ -196,8 +200,8 @@ jobs:
         shell: bash
         run: |
           date +%s > "$RUNNER_TEMP/inicio"
-          export HOME="$HERMES_HOME"
-          mkdir -p "$HOME/.hermes"
+          export HOME="$GITHUB_WORKSPACE/hermes-home"
+          mkdir -p "$HERMES_HOME"
 
           ( sleep $(( (RUN_MINUTES - RELEVO_ANTES) * 60 )) && "$RUNNER_TEMP/relevar.sh" ) &
           ( while true; do sleep "$GUARDAR_CADA"; "$RUNNER_TEMP/guardar.sh"; done ) &
