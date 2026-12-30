@@ -70,7 +70,7 @@ jobs:
           echo "::warning::No pude lanzar el relevo (el cron lo recuperará)"
           exit 0
           EOF
-          # --- Máscara: oculta los valores del .env en los logs del resto de steps ---
+          # --- Máscara: oculta los valores del .env en los logs ---
           cat > "$RUNNER_TEMP/mask.sh" <<'EOF'
           #!/usr/bin/env bash
           [ -f "$PROY/.env" ] || exit 0
@@ -129,10 +129,6 @@ jobs:
           path: proyecto
           persist-credentials: true    # el mismo token sirve luego para el push
 
-      - name: '🙈 Ocultar valores del .env en los logs'
-        shell: bash
-        run: '"$RUNNER_TEMP/mask.sh"'
-
       - name: '🐍 Go (versión del go.mod)'
         uses: actions/setup-go@v5
         with:
@@ -166,13 +162,15 @@ jobs:
           cd "$PROY"
           RAMA=$(git rev-parse --abbrev-ref HEAD)
           git fetch -q origin "$RAMA" && git reset -q --hard FETCH_HEAD
-          "$RUNNER_TEMP/mask.sh"
           echo "✅ .env sincronizado"
 
-      - name: '🚀 Ejecutar la VPN (en silencio absoluto)'
+      - name: '🚀 Ejecutar la VPN (log visible, secretos enmascarados)'
         working-directory: proyecto
         shell: bash
         run: |
+          # Enmascarar valores del .env SOLO para este step (el log se ve, pero sin secretos)
+          "$RUNNER_TEMP/mask.sh"
+
           date +%s > "$RUNNER_TEMP/inicio"
           "$RUNNER_TEMP/aviso.sh" "🛡️ VPN arriba (run ${GITHUB_RUN_NUMBER}) — modo 100% saliente — commit $(git rev-parse --short HEAD)"
 
@@ -182,22 +180,23 @@ jobs:
           # Vigilante: cada GUARDAR_CADA s sube .env/data si cambiaron
           ( while true; do sleep "$GUARDAR_CADA"; "$RUNNER_TEMP/guardar.sh"; done ) &
 
-          # --- VPN en silencio absoluto: nada de su salida llega a los logs ---
-          # Se guarda en $RUNNER_TEMP/vpn.log (efímero, se borra al acabar el job).
-          # Solo se publica como artifact si el step falla.
-          # Se apaga solo a los RUN_MINUTES para no solaparse con el relevo
-          timeout --signal=TERM --kill-after=60s "${RUN_MINUTES}m" \
-            ./rtcvpn-server > "$RUNNER_TEMP/vpn.log" 2>&1 &
+          # --- VPN visible en los logs + guardada en vpn.log ---
+          # La subshell captura el exit code real de `timeout` en $RUNNER_TEMP/rc,
+          # porque al pasar por `tee` el $? del pipeline se pierde.
+          ( timeout --signal=TERM --kill-after=60s "${RUN_MINUTES}m" \
+              ./rtcvpn-server 2>&1
+            echo $? > "$RUNNER_TEMP/rc" ) | tee "$RUNNER_TEMP/vpn.log" &
           VPN_PID=$!
 
           # Heartbeat opcional: 1 línea cada 5 min, SIN contenido del log
           ( while kill -0 "$VPN_PID" 2>/dev/null; do sleep 300; echo "🟢 $(date +%H:%M) VPN sigue viva"; done ) &
           HB_PID=$!
 
-          # Esperar al servidor y propagar su código de salida real
-          RC=0; wait "$VPN_PID" || RC=$?
-          [ "$RC" = 124 ] && RC=0   # 124 = apagado programado
+          # Esperar a que termine la VPN y propagar su código de salida real
+          wait "$VPN_PID" 2>/dev/null || true
           kill "$HB_PID" 2>/dev/null || true
+          RC=$(cat "$RUNNER_TEMP/rc" 2>/dev/null || echo 1)
+          [ "$RC" = 124 ] && RC=0   # 124 = apagado programado
           echo "🏁 VPN terminó con código $RC"
           exit $RC
 
